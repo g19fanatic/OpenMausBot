@@ -1,7 +1,10 @@
 import type { ServerTextParams } from "../../shared/server-text.ts";
 import { noticeSummary } from "../chat-notices.ts";
 // Per-bot checks for phone tool calls: the phone's grant decides which apps exist, the bot's grant decides read or write.
-import { PHONE_SLUG, ALL_PHONE_APPS, isPhoneToolName, isPhoneWrite, phoneToolCapability, type PhoneApps, type PhoneCapability, type PhonePlatform } from "../../shared/phone-apps.ts";
+import {
+  PHONE_SLUG, ALL_PHONE_APPS, isPhoneToolName, isPhoneWrite, phoneCapabilityAllowsTool, phoneToolCapability,
+  type PhoneApps, type PhoneCapability, type PhoneGrant, type PhonePlatform,
+} from "../../shared/phone-apps.ts";
 import { connectorScopeRefusalText } from "../connector-verdict.ts";
 import { PHONE_PROMPT, PHONE_WITHHELD_PROMPT, type PHONE_PLACE_PROMPT } from "./instructions.ts";
 
@@ -44,10 +47,13 @@ export function phoneAccess(bot: PhoneBot, allowed: Readonly<Partial<Record<Phon
   }
   const cap = phoneToolCapability(name);
   const Cap = capName(cap);
-  if (!allowed[cap]) {
+  if (!phoneCapabilityAllowsTool(allowed, name)) {
+    const text = allowed[cap]
+      ? `${bot.name} can't use ${describeAction(name)} on this phone: that ${Cap} mode is not allowed in the MausBot app on the phone.`
+      : `${bot.name} can't use ${Cap} on this phone: it is not allowed in the MausBot app on the phone.`;
     return {
       ok: false,
-      text: `${bot.name} can't use ${Cap} on this phone: it is not allowed in the MausBot app on the phone.`,
+      text,
       rows: [{ tool: name, ...noticeSummary(`chat.notice.phone.denied.${cap}`), decision: "auto-denied", rule: `phone:${cap}:not-allowed-on-phone` }],
     };
   }
@@ -62,6 +68,27 @@ export function phoneAccess(bot: PhoneBot, allowed: Readonly<Partial<Record<Phon
   return { ok: true, rows: [{ tool: name, ...noticeSummary("chat.notice.phone.allowed", { tool: name }), decision: "auto-approved", rule: `scope:${PHONE_SLUG}:${cap}` }] };
 }
 
+function describeCapabilityForPrompt(
+  cap: PhoneCapability,
+  grant: PhoneGrant,
+  capabilities: Readonly<Partial<Record<PhoneCapability, string>>>,
+): string | null {
+  if (!capabilities[cap]) return null;
+  if (cap !== "messages") return `${capName(cap)}${grant === "read" ? " (read only)" : ""}`;
+  const canRead = phoneCapabilityAllowsTool(capabilities, "PHONE_LIST_MESSAGES");
+  const canDraft = grant === "write" && phoneCapabilityAllowsTool(capabilities, "PHONE_SEND_MESSAGE");
+  const canDirectSms = grant === "write" && phoneCapabilityAllowsTool(capabilities, "PHONE_SEND_SMS");
+  const canWhatsapp = grant === "write" && phoneCapabilityAllowsTool(capabilities, "PHONE_SEND_WHATSAPP");
+  if (!canRead && !canDraft && !canDirectSms && !canWhatsapp) return null;
+  if (canRead && !canDraft && !canDirectSms && !canWhatsapp) return "Messages (read only)";
+  const modes: string[] = [];
+  if (canRead) modes.push("read");
+  if (canDraft) modes.push("draft compose sheet");
+  if (canDirectSms) modes.push("direct SMS");
+  if (canWhatsapp) modes.push("WhatsApp");
+  return `Messages (${modes.join(", ")})`;
+}
+
 /** The system prompt part: each phone, its platform and the apps this bot may use on it. Empty when there is nothing to use. */
 export function phoneSystemPrompt(
   bot: PhoneBot,
@@ -70,7 +97,12 @@ export function phoneSystemPrompt(
   const grants = phoneAppsFor(bot);
   if (Object.keys(grants).length === 0 || phones.length === 0) return "";
   const sentences = phones.map((phone) => {
-    const apps = (Object.keys(grants) as PhoneCapability[]).filter((cap) => phone.capabilities[cap]).map((cap) => `${capName(cap)}${grants[cap] === "read" ? " (read only)" : ""}`);
+    const apps = (Object.keys(grants) as PhoneCapability[])
+      .map((cap) => {
+        const grant = grants[cap];
+        return grant ? describeCapabilityForPrompt(cap, grant, phone.capabilities) : null;
+      })
+      .filter((label): label is string => label !== null);
     return ` ${describePhone(phone)}; this bot may use: ${apps.length ? apps.join(", ") : "nothing yet"}.`;
   });
   return PHONE_PROMPT + sentences.join("");

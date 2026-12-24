@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { cloudHomeLendingRefusal, createCloudRoutineAuthors, type CloudLendingRefusal, type CloudLendingTurn } from "../cloud-lending.ts";
+import type { OutboundHold } from "../outbound-hold.ts";
 import { personKey } from "../person-key.ts";
 import type { PhoneBot, PhonePlace } from "../phones/access.ts";
 import { createPhoneHost } from "../phones/host.ts";
@@ -54,6 +55,10 @@ export interface PhonesDeps {
   mint(botId: string, turn: { threadId: string; generation: string }): string;
   harnessUrl: string;
   active(turn: Turn): boolean;
+  /** True when the turn runs at Full access (direct SMS sends freely unless the bot has an outbound policy of its own). */
+  sendsFreely?(botId: string, threadId: string): boolean;
+  /** Outbound approval gate ("Send on your behalf?") for direct-send phone tools like PHONE_SEND_SMS. */
+  outbound?(): Pick<OutboundHold, "hold" | "beforeDispatch">;
 }
 
 export type Phones = ReturnType<typeof createPhones>;
@@ -132,6 +137,8 @@ export function createPhones(deps: PhonesDeps) {
     inRoom: (threadId) => Boolean(store.groupByThread(threadId)),
     appendMessage: (threadId, message) => { store.appendMessage(threadId, message as Parameters<typeof store.appendMessage>[1]); },
     active: deps.active,
+    sendsFreely: deps.sendsFreely,
+    outbound: deps.outbound,
   });
 
   return {

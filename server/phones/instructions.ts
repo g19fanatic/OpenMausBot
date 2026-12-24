@@ -3,8 +3,9 @@
 /** tools/list instructions for the device MCP server. */
 export const PHONE_INSTRUCTIONS =
   "The PHONE tools reach the person's own phone: the apps they allowed in the MausBot app (calendar, reminders, contacts, location, home, messages). " +
-  "Reads need no permission and are free; use them to look before you act. Every write is shown in the chat as it happens. " +
-  "PHONE_SEND_MESSAGE and PHONE_SEND_WHATSAPP never send by themselves: they open a sheet on the phone and the message goes only when the person taps Send, so say that it is waiting for them. " +
+  "Reads (including PHONE_LIST_MESSAGE_THREADS, PHONE_LIST_MESSAGES and PHONE_SEARCH_MESSAGES when enabled on the phone) need no permission and are free; use them to look before you act. Every write is shown in the chat as it happens. " +
+  "PHONE_SEND_MESSAGE and PHONE_SEND_WHATSAPP never send by themselves: they open a compose sheet on the phone and the message goes only when the person taps Send, so say that it is waiting for them. " +
+  "PHONE_SEND_SMS sends an SMS directly from the phone over the carrier without needing a tap on the phone (subject to this bot's \"Send on your behalf\" approval policy). " +
   "Pass ids from earlier results, never guessed ones. Dates are ISO 8601 strings with an offset. When more than one phone is paired, name the phone with the optional phone argument. " +
   "If the phone is offline, ask the person to open MausBot on it. " +
   "After a failure or an unknown outcome, read the record back with the matching PHONE_GET_ or PHONE_LIST_ tool before repeating a write, and never repeat a send.";
@@ -12,7 +13,8 @@ export const PHONE_INSTRUCTIONS =
 /** The system prompt part for a bot whose turn mounts the device tools. */
 export const PHONE_PROMPT =
   " The person's own phone is reachable through the PHONE tools (calendar, reminders, contacts, location, home and messages), limited to the apps they allowed on that phone and to what this bot was granted. " +
-  "Reads need no permission; every change you make is shown in the chat. A message is only sent when the person taps Send on the phone, so never claim it was sent. " +
+  "Reads (including reading SMS/MMS messages when allowed) need no permission; every change you make is shown in the chat. " +
+  "PHONE_SEND_MESSAGE and PHONE_SEND_WHATSAPP only open a compose sheet on the phone (never claim they were sent before the person taps Send); PHONE_SEND_SMS sends an SMS directly from the phone when allowed and approved under this bot's outbound policy. " +
   "If the phone is offline, ask the person to open MausBot on it. " +
   "The phone tools named mcp__phone__ are something else: they drive an Android phone plugged into the computer over USB, never the person's own phone above.";
 

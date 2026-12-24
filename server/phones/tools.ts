@@ -50,7 +50,11 @@ const tools: PhoneTool[] = [
   tool("PHONE_LIST_HOME", "List the home's accessories, their current state and the scenes. Read only.", {}),
   tool("PHONE_SET_ACCESSORY", "Set one characteristic of a home accessory, such as turning a light on or setting a thermostat.", { accessoryId: ID, characteristic: TEXT(100, "Characteristic name from PHONE_LIST_HOME, e.g. power."), value: { type: ["string", "number", "boolean"], description: "The new value." } }, ["accessoryId", "characteristic", "value"]),
   tool("PHONE_RUN_SCENE", "Run a home scene by id.", { sceneId: ID }, ["sceneId"]),
+  tool("PHONE_LIST_MESSAGE_THREADS", "List recent SMS/MMS conversation threads on the phone. Read only.", { limit: { type: "integer", minimum: 1, maximum: 50, description: "Maximum number of threads to return (1–50)." }, sinceMs: { type: "integer", minimum: 0, description: "Only include threads with activity at or after this Unix timestamp in milliseconds." } }),
+  tool("PHONE_LIST_MESSAGES", "List SMS/MMS messages on the phone, optionally filtered by thread id, phone number/address, or timestamp. Read only.", { threadId: TEXT(128, "Conversation thread id from PHONE_LIST_MESSAGE_THREADS."), address: TEXT(200, "Contact phone number or address to filter by."), sinceMs: { type: "integer", minimum: 0, description: "Only include messages at or after this Unix timestamp in milliseconds." }, limit: { type: "integer", minimum: 1, maximum: 100, description: "Maximum number of messages to return (1–100)." } }),
+  tool("PHONE_SEARCH_MESSAGES", "Search SMS/MMS messages on the phone by text query, optionally narrowed to one address. Read only.", { query: { type: "string", minLength: 1, maxLength: 200, description: "Text to search for in SMS/MMS messages." }, address: TEXT(200, "Optional contact phone number or address to filter by."), limit: { type: "integer", minimum: 1, maximum: 50, description: "Maximum number of matching messages to return (1–50)." } }, ["query"]),
   tool("PHONE_SEND_MESSAGE", "Prepare a text message. It opens a sheet on the phone and is sent only when the person taps Send.", { to: TEXT(200, "Contact name or phone number."), text: { type: "string", minLength: 1, maxLength: 4000 } }, ["to", "text"]),
+  tool("PHONE_SEND_SMS", "Send an SMS directly from the phone over the carrier without needing a tap on the phone (subject to the bot's \"Send on your behalf\" approval policy), unlike PHONE_SEND_MESSAGE which opens a compose sheet.", { to: { type: "string", minLength: 1, maxLength: 200, description: "Contact name or phone number." }, text: { type: "string", minLength: 1, maxLength: 4000, description: "SMS message body." } }, ["to", "text"]),
   tool("PHONE_SEND_WHATSAPP", "Prepare a WhatsApp message. It opens a sheet on the phone and is sent only when the person taps Send.", { to: TEXT(200, "Contact name or phone number."), text: { type: "string", minLength: 1, maxLength: 4000 } }, ["to", "text"]),
 ];
 
@@ -65,6 +69,11 @@ export function phoneToolCallProblem(name: unknown, args: unknown): string | nul
   if (!validate) return `Unknown phone tool. Use one of ${PHONE_TOOL_NAMES.join(", ")}.`;
   if (!args || typeof args !== "object" || Array.isArray(args) || !validate(args)) {
     return `Tool arguments do not match the advertised input schema: ${schemaProblems(validate.errors).join("; ") || "use its required fields and types"}.`;
+  }
+  if (name === "PHONE_SEND_SMS" || name === "PHONE_SEND_MESSAGE") {
+    const record = args as { to?: unknown; text?: unknown };
+    if (typeof record.to === "string" && !record.to.trim()) return "Tool arguments do not match the advertised input schema: to must not be blank.";
+    if (typeof record.text === "string" && !record.text.trim()) return "Tool arguments do not match the advertised input schema: text must not be blank.";
   }
   return null;
 }

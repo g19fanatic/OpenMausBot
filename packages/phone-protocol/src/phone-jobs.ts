@@ -17,7 +17,7 @@ export const phoneRegistration = z.object({
   platform: z.enum(PHONE_PLATFORMS),
   appVersion: z.string().max(40),
   timeZone: z.string().max(64),
-  /** Capability → the OS grant the phone holds ("full", "limited", "when_in_use", "send", "listener"); present means allowed. */
+  /** Capability → the OS grant the phone holds ("full", "limited", "when_in_use", "send", "listener", or comma-separated messages modes "read", "draft", "direct_send"); present means allowed. */
   capabilities: z.preprocess(knownCapabilities, z.partialRecord(z.enum(PHONE_CAPABILITIES), z.string().min(1).max(32))),
 });
 export type PhoneRegistration = z.infer<typeof phoneRegistration>;

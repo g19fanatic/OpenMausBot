@@ -11503,6 +11503,7 @@
   "chat.notice.phone.write.PHONE_SET_ACCESSORY": "Set accessory on {phone}",
   "chat.notice.phone.write.PHONE_RUN_SCENE": "Run scene on {phone}",
   "chat.notice.phone.write.PHONE_SEND_MESSAGE": "Send message on {phone}",
+  "chat.notice.phone.write.PHONE_SEND_SMS": "Send SMS on {phone}",
   "chat.notice.phone.write.PHONE_SEND_WHATSAPP": "Send whatsapp on {phone}",
   "serverError.decider.accountRequired": "Add your Cloudflare account ID with the token.",
   "serverError.decider.keyRequired": "Save a Cloudflare Workers AI, Jev or OpenRouter key before turning on fast decisions.",

@@ -2,9 +2,9 @@ import type { ServerTextParams } from "../../shared/server-text.ts";
 import { phoneWriteSummary } from "./summary.ts";
 // The JSON-RPC entry the harness proxy reaches for the device kind: tools/list (what this bot could run on the owner's
 // phones, not only what this turn may call) and tools/call (validate → verdict → pick the phone → run as a phone job).
-// OpenMausBot adds no card of
-// its own: a send opens a sheet on the phone and goes only when the person taps Send there. The turn's capability must
-// still be live before and after the call.
+// Compose-sheet sends (PHONE_SEND_MESSAGE / PHONE_SEND_WHATSAPP) open a sheet on the phone with no card of
+// OpenMausBot's own; direct carrier sends (PHONE_SEND_SMS) go through OpenMausBot's outbound approval policy in the
+// host before dispatch. The turn's capability must still be live before and after the call.
 import { isPhoneToolName, isPhoneWrite, type PhonePlatform, type PhoneToolName } from "../../shared/phone-apps.ts";
 import { PHONE_INSTRUCTIONS, PHONE_NO_PHONE_TEXT } from "./instructions.ts";
 import type { PhoneJobOutcome } from "./jobs.ts";

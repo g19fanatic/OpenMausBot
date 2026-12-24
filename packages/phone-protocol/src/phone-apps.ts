@@ -19,7 +19,7 @@ export const PHONE_TOOL_NAMES = [
   "PHONE_SEARCH_CONTACTS", "PHONE_GET_CONTACT", "PHONE_CREATE_CONTACT", "PHONE_UPDATE_CONTACT",
   "PHONE_GET_LOCATION", "PHONE_FIND_PLACES_NEARBY",
   "PHONE_LIST_HOME", "PHONE_SET_ACCESSORY", "PHONE_RUN_SCENE",
-  "PHONE_SEND_MESSAGE", "PHONE_SEND_WHATSAPP",
+  "PHONE_LIST_MESSAGE_THREADS", "PHONE_LIST_MESSAGES", "PHONE_SEARCH_MESSAGES", "PHONE_SEND_MESSAGE", "PHONE_SEND_SMS", "PHONE_SEND_WHATSAPP",
 ] as const;
 export type PhoneToolName = (typeof PHONE_TOOL_NAMES)[number];
 
@@ -31,8 +31,71 @@ const TOOL_CAPABILITY: Record<PhoneToolName, PhoneCapability> = {
   PHONE_SEARCH_CONTACTS: "contacts", PHONE_GET_CONTACT: "contacts", PHONE_CREATE_CONTACT: "contacts", PHONE_UPDATE_CONTACT: "contacts",
   PHONE_GET_LOCATION: "location", PHONE_FIND_PLACES_NEARBY: "location",
   PHONE_LIST_HOME: "home", PHONE_SET_ACCESSORY: "home", PHONE_RUN_SCENE: "home",
-  PHONE_SEND_MESSAGE: "messages", PHONE_SEND_WHATSAPP: "messages",
+  PHONE_LIST_MESSAGE_THREADS: "messages", PHONE_LIST_MESSAGES: "messages", PHONE_SEARCH_MESSAGES: "messages",
+  PHONE_SEND_MESSAGE: "messages", PHONE_SEND_SMS: "messages", PHONE_SEND_WHATSAPP: "messages",
 };
+
+export type PhoneMessagesToken = "read" | "draft" | "direct_send" | "send" | "full";
+const KNOWN_MESSAGES_TOKENS: ReadonlySet<string> = new Set<PhoneMessagesToken>(["read", "draft", "direct_send", "send", "full"]);
+
+/** Parses a comma-separated `capabilities.messages` value into normalized known mode tokens. */
+export function parsePhoneMessagesCapability(value: string | undefined): Set<PhoneMessagesToken> {
+  const out = new Set<PhoneMessagesToken>();
+  if (!value) return out;
+  for (const part of value.split(",")) {
+    const token = part.trim().toLowerCase();
+    if (KNOWN_MESSAGES_TOKENS.has(token)) out.add(token as PhoneMessagesToken);
+  }
+  return out;
+}
+
+/** Whether a phone's advertised capability map allows a specific phone tool. */
+export function phoneCapabilityAllowsTool(
+  capabilities: Readonly<Partial<Record<PhoneCapability, string>>>,
+  name: PhoneToolName,
+): boolean {
+  const cap = TOOL_CAPABILITY[name];
+  const raw = capabilities[cap];
+  if (!raw) return false;
+  if (cap !== "messages") return true;
+  const tokens = parsePhoneMessagesCapability(raw);
+  if (tokens.has("full")) return true;
+  switch (name) {
+    case "PHONE_LIST_MESSAGE_THREADS":
+    case "PHONE_LIST_MESSAGES":
+    case "PHONE_SEARCH_MESSAGES":
+      return tokens.has("read");
+    case "PHONE_SEND_MESSAGE":
+      return tokens.has("draft") || tokens.has("send");
+    case "PHONE_SEND_WHATSAPP":
+      return tokens.has("send");
+    case "PHONE_SEND_SMS":
+      return tokens.has("direct_send");
+    default:
+      return false;
+  }
+}
+
+/** Merges multiple paired phones' capability maps, taking the union of `messages` capability tokens instead of overwriting. */
+export function mergePhoneCapabilities(
+  list: ReadonlyArray<Readonly<Partial<Record<PhoneCapability, string>>>>,
+): Partial<Record<PhoneCapability, string>> {
+  const out: Partial<Record<PhoneCapability, string>> = {};
+  const messageTokens = new Set<PhoneMessagesToken>();
+  for (const caps of list) {
+    for (const [key, value] of Object.entries(caps) as Array<[PhoneCapability, string | undefined]>) {
+      if (!value) continue;
+      if (key === "messages") {
+        for (const token of parsePhoneMessagesCapability(value)) messageTokens.add(token);
+      } else {
+        out[key] = value;
+      }
+    }
+  }
+  if (messageTokens.has("full")) out.messages = "full";
+  else if (messageTokens.size > 0) out.messages = [...messageTokens].sort().join(",");
+  return out;
+}
 
 export function isPhoneToolName(name: unknown): name is PhoneToolName {
   return typeof name === "string" && Object.hasOwn(TOOL_CAPABILITY, name);
@@ -49,6 +112,11 @@ export function isPhoneWrite(name: string): boolean {
 
 export function phoneToolSends(name: string): boolean {
   return name.startsWith("PHONE_SEND_");
+}
+
+/** Tools that transmit directly from the phone without an on-device compose sheet tap, so OpenMausBot's outbound approval policy gates them. */
+export function phoneToolRequiresOutboundApproval(name: PhoneToolName): boolean {
+  return name === "PHONE_SEND_SMS";
 }
 
 /** Unknown key or value → null; `{}` is valid (everything off). */

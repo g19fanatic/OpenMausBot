@@ -816,6 +816,105 @@
         }
       },
       {
+        "name": "PHONE_LIST_MESSAGE_THREADS",
+        "description": "List recent SMS/MMS conversation threads on the phone. Read only.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "description": "Maximum number of threads to return (1–50)."
+            },
+            "sinceMs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Only include threads with activity at or after this Unix timestamp in milliseconds."
+            },
+            "phone": {
+              "type": "string",
+              "maxLength": 100,
+              "description": "Which phone, by name, when more than one is paired. Default: the one used most recently."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "PHONE_LIST_MESSAGES",
+        "description": "List SMS/MMS messages on the phone, optionally filtered by thread id, phone number/address, or timestamp. Read only.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "threadId": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "Conversation thread id from PHONE_LIST_MESSAGE_THREADS."
+            },
+            "address": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "Contact phone number or address to filter by."
+            },
+            "sinceMs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Only include messages at or after this Unix timestamp in milliseconds."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "Maximum number of messages to return (1–100)."
+            },
+            "phone": {
+              "type": "string",
+              "maxLength": 100,
+              "description": "Which phone, by name, when more than one is paired. Default: the one used most recently."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "PHONE_SEARCH_MESSAGES",
+        "description": "Search SMS/MMS messages on the phone by text query, optionally narrowed to one address. Read only.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Text to search for in SMS/MMS messages."
+            },
+            "address": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "Optional contact phone number or address to filter by."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "description": "Maximum number of matching messages to return (1–50)."
+            },
+            "phone": {
+              "type": "string",
+              "maxLength": 100,
+              "description": "Which phone, by name, when more than one is paired. Default: the one used most recently."
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "PHONE_SEND_MESSAGE",
         "description": "Prepare a text message. It opens a sheet on the phone and is sent only when the person taps Send.",
         "inputSchema": {
@@ -830,6 +929,37 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "phone": {
+              "type": "string",
+              "maxLength": 100,
+              "description": "Which phone, by name, when more than one is paired. Default: the one used most recently."
+            }
+          },
+          "required": [
+            "to",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "PHONE_SEND_SMS",
+        "description": "Send an SMS directly from the phone over the carrier without needing a tap on the phone (subject to the bot's \"Send on your behalf\" approval policy), unlike PHONE_SEND_MESSAGE which opens a compose sheet.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "to": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Contact name or phone number."
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000,
+              "description": "SMS message body."
             },
             "phone": {
               "type": "string",

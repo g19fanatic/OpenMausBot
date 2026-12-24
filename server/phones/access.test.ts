@@ -50,4 +50,32 @@ describe("phoneAccess", () => {
     expect(phoneWithheldPrompt(none, [{ name: "Omkar's iPhone", platform: "ios" }])).toBe("");
     expect(phoneWithheldPrompt(chief, [])).toBe("");
   });
+
+  it("enforces granular messages modes and describes available message modes in the prompt", () => {
+    expect(phoneAccess(chief, { messages: "read" }, "PHONE_LIST_MESSAGE_THREADS").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "read" }, "PHONE_LIST_MESSAGES").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "read" }, "PHONE_SEARCH_MESSAGES").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "read" }, "PHONE_SEND_MESSAGE")).toMatchObject({ ok: false, rows: [{ rule: "phone:messages:not-allowed-on-phone" }] });
+    expect(phoneAccess(chief, { messages: "read" }, "PHONE_SEND_SMS")).toMatchObject({ ok: false, rows: [{ rule: "phone:messages:not-allowed-on-phone" }] });
+
+    expect(phoneAccess(chief, { messages: "send" }, "PHONE_SEND_MESSAGE").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "send" }, "PHONE_SEND_WHATSAPP").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "send" }, "PHONE_SEND_SMS").ok).toBe(false);
+    expect(phoneAccess(chief, { messages: "send" }, "PHONE_LIST_MESSAGES").ok).toBe(false);
+
+    expect(phoneAccess(chief, { messages: "direct_send,read" }, "PHONE_SEND_SMS").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "direct_send,read" }, "PHONE_LIST_MESSAGES").ok).toBe(true);
+    expect(phoneAccess(chief, { messages: "direct_send,read" }, "PHONE_SEND_MESSAGE").ok).toBe(false);
+
+    const readBot: PhoneBot = { id: "mr", name: "Reader", phoneApps: { messages: "read" } };
+    expect(phoneAccess(readBot, { messages: "direct_send,read" }, "PHONE_LIST_MESSAGES").ok).toBe(true);
+    expect(phoneAccess(readBot, { messages: "direct_send,read" }, "PHONE_SEND_SMS")).toMatchObject({ ok: false, rows: [{ rule: "scope:phone:messages:write" }] });
+
+    expect(phoneSystemPrompt(chief, [{ name: "Pixel", platform: "android", capabilities: { messages: "read" } }]))
+      .toContain("Pixel is an Android phone; this bot may use: Messages (read only).");
+    expect(phoneSystemPrompt(chief, [{ name: "Pixel", platform: "android", capabilities: { messages: "direct_send,draft,read" } }]))
+      .toContain("Pixel is an Android phone; this bot may use: Messages (read, draft compose sheet, direct SMS).");
+    expect(phoneSystemPrompt(readBot, [{ name: "Pixel", platform: "android", capabilities: { messages: "draft" } }]))
+      .toContain("Pixel is an Android phone; this bot may use: nothing yet.");
+  });
 });

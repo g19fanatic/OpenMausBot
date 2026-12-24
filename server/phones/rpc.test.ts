@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isOutboundTool } from "../../shared/outbound.ts";
-import { PHONE_TOOL_NAMES, phoneToolCapability } from "../../shared/phone-apps.ts";
+import { PHONE_TOOL_NAMES, phoneCapabilityAllowsTool, phoneToolCapability } from "../../shared/phone-apps.ts";
 import { flushDecisionLog, readDecisions } from "../decision-log.ts";
+import { createOutboundHold, type OutboundHold } from "../outbound-hold.ts";
+import { OutboundRequestService } from "../outbound-requests.ts";
 import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "../proxy-paths.ts";
 import type { BotRecord } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
@@ -40,13 +42,13 @@ const registration = (name: string, capabilities: PhoneRegistration["capabilitie
 const call = (name: string, args: Record<string, unknown> = {}) => ({ method: "tools/call", params: { name, arguments: args } });
 const text = (result: PhoneToolsList | PhoneToolResult) => (result as PhoneToolResult).content[0]!.text;
 
-function harness(options: { bot?: () => BotRecord | null } = {}) {
+function harness(options: { bot?: () => BotRecord | null; sendsFreely?: () => boolean; outbound?: () => Pick<OutboundHold, "hold" | "beforeDispatch"> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "omb-phone-rpc-"));
   dirs.push(dir);
   const clock = { now: 1_800_000_000_000 };
   const registry = new PhoneRegistry(join(dir, "phones.json"), () => clock.now);
   const jobs = new PhoneJobs();
-  const state = { owner: OWNER as string | null, inRoom: false };
+  const state = { owner: OWNER as string | null, inRoom: false, sendsFreely: false };
   const messages: Array<{ threadId: string; message: Record<string, unknown> }> = [];
   const host = createPhoneHost({
     registry, jobs, dataDir: dir,
@@ -55,9 +57,11 @@ function harness(options: { bot?: () => BotRecord | null } = {}) {
     inRoom: () => state.inRoom,
     appendMessage: (threadId, message) => { messages.push({ threadId, message }); },
     active: () => true,
+    sendsFreely: () => options.sendsFreely?.() ?? state.sendsFreely,
+    ...(options.outbound ? { outbound: options.outbound } : {}),
   });
   let checks = 0;
-  const handle = (body: unknown) => host.handle(body, TURN, () => { checks++; });
+  const handle = (body: unknown, signal?: AbortSignal) => host.handle(body, TURN, () => { checks++; }, signal);
   const rows = async () => { await flushDecisionLog(dir); return readDecisions(dir, 200); };
   return { dir, clock, registry, jobs, state, messages, host, handle, rows, checks: () => checks };
 }
@@ -181,7 +185,7 @@ describe("phone MCP host", () => {
   });
 
   it("a send goes straight to the phone: no card of OpenMausBot's own, the person taps Send there", async () => {
-    expect(PHONE_TOOL_NAMES.filter((name) => isOutboundTool(name))).toEqual(["PHONE_RESPOND_TO_INVITE", "PHONE_SEND_MESSAGE", "PHONE_SEND_WHATSAPP"]);
+    expect(PHONE_TOOL_NAMES.filter((name) => isOutboundTool(name))).toEqual(["PHONE_RESPOND_TO_INVITE", "PHONE_SEND_MESSAGE", "PHONE_SEND_SMS", "PHONE_SEND_WHATSAPP"]);
     const h = harness();
     h.registry.register(IPHONE, OWNER, registration("Omkar's iPhone", { calendar: "full", messages: "send" }));
     const request = vi.spyOn(h.jobs, "request");
@@ -332,7 +336,7 @@ describe("phone MCP host", () => {
     expect(h.host.integration(chief, null, () => "tok", "http://127.0.0.1:1")).toBeNull();
     expect(h.host.prompt(chief, null)).toBe("");
     const listed = (await h.handle({ method: "tools/list" }) as PhoneToolsList).tools.map((tool) => tool.name);
-    expect(listed).toEqual(PHONE_TOOL_NAMES.filter((name) => ["calendar", "messages"].includes(phoneToolCapability(name))));
+    expect(listed).toEqual(PHONE_TOOL_NAMES.filter((name) => phoneCapabilityAllowsTool({ calendar: "full", messages: "send" }, name)));
     const request = vi.spyOn(h.jobs, "request");
     const result = await h.handle(call("PHONE_LIST_EVENTS", RANGE)) as PhoneToolResult;
     expect(result).toMatchObject({ isError: true, structuredContent: { code: "refused" } });
@@ -358,5 +362,203 @@ describe("phone MCP host", () => {
     expect(text(result)).toBe("Omkar's iPhone is offline. Open the MausBot app on it.");
     expect(h.jobs.busy(IPHONE)).toBe(false);
     expect(h.registry.get(IPHONE)!.lastUsedAt).toBeNull();
+  });
+
+  it("merges granular messages capabilities across phones, routes each tool to a supporting phone, and gates mounts by intersection", async () => {
+    const h = harness();
+    h.registry.register(PIXEL, OWNER, registration("Work Pixel", { messages: "read,direct_send" }, "android"));
+    h.clock.now += 1_000;
+    h.registry.register(IPHONE, OWNER, registration("Omkar's iPhone", { messages: "draft" }, "ios"));
+
+    // Both phones together allow read + draft + direct_send (not WhatsApp).
+    const listed = (await h.handle({ method: "tools/list" }) as PhoneToolsList).tools.map((tool) => tool.name);
+    expect(listed).toEqual([
+      "PHONE_LIST_MESSAGE_THREADS", "PHONE_LIST_MESSAGES", "PHONE_SEARCH_MESSAGES",
+      "PHONE_SEND_MESSAGE", "PHONE_SEND_SMS",
+    ]);
+
+    // Default phone is the newer iPhone (draft only), so a read must route to Work Pixel!
+    const readPending = h.handle(call("PHONE_LIST_MESSAGE_THREADS", { limit: 10 }));
+    const pixelJob = await answerNext(h.jobs, PIXEL, () => ({ ok: true, result: { threads: [] } }));
+    expect(pixelJob).toMatchObject({ tool: "PHONE_LIST_MESSAGE_THREADS", arguments: { limit: 10 } });
+    expect((await readPending as PhoneToolResult).structuredContent).toMatchObject({ phone: { name: "Work Pixel", platform: "android" } });
+
+    // A draft must route to Omkar's iPhone even though Work Pixel was just used!
+    const draftPending = h.handle(call("PHONE_SEND_MESSAGE", { to: "Mom", text: "Hi" }));
+    const iphoneJob = await answerNext(h.jobs, IPHONE, () => ({ ok: true, result: { status: "sheet_opened" } }));
+    expect(iphoneJob).toMatchObject({ tool: "PHONE_SEND_MESSAGE", arguments: { to: "Mom", text: "Hi" } });
+    expect((await draftPending as PhoneToolResult).structuredContent).toMatchObject({ phone: { name: "Omkar's iPhone", platform: "ios" } });
+
+    // Naming a phone that doesn't allow that specific messages mode refuses before dispatching.
+    const refusedNamed = await h.handle(call("PHONE_LIST_MESSAGES", { phone: "Omkar's iPhone" })) as PhoneToolResult;
+    expect(refusedNamed).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    expect(text(refusedNamed)).toBe("Omkar's iPhone does not allow List messages in Messages.");
+
+    // mounts() checks the intersection of bot grant (read vs write) and phone granular capability.
+    const draftOnly = harness();
+    draftOnly.registry.register(IPHONE, OWNER, registration("Omkar's iPhone", { messages: "draft" }, "ios"));
+    expect(draftOnly.host.mounts(bot({ phoneApps: { messages: "read" } }), OWNER)).toBe(false);
+    expect(draftOnly.host.mounts(bot({ phoneApps: { messages: "write" } }), OWNER)).toBe(true);
+
+    const readOnlyPhone = harness();
+    readOnlyPhone.registry.register(PIXEL, OWNER, registration("Work Pixel", { messages: "read" }, "android"));
+    expect(readOnlyPhone.host.mounts(bot({ phoneApps: { messages: "read" } }), OWNER)).toBe(true);
+    expect(readOnlyPhone.host.mounts(bot({ phoneApps: { messages: "write" } }), OWNER)).toBe(true);
+  });
+
+  it("gates PHONE_SEND_SMS through outboundHold (ask, allow, deny, and policy change before dispatch)", async () => {
+    const outboundRequests = new OutboundRequestService();
+    let currentBot = bot({ chiefOfStaff: true });
+    let outboundHold!: OutboundHold;
+    const h = harness({ bot: () => currentBot, outbound: () => outboundHold });
+    const appended: Array<{ id: string; card?: Record<string, unknown> }> = [];
+    outboundHold = createOutboundHold({
+      store: {
+        appendMessage: (_threadId, message) => {
+          const entry = { id: `msg-${appended.length + 1}`, ...(message as Record<string, unknown>) };
+          appended.push(entry);
+          return entry as never;
+        },
+        bot: (id) => (id === currentBot.id ? currentBot : null),
+        messagesFor: () => appended as never,
+        patchMessage: () => null,
+        roomActivities: { of: () => undefined } as never,
+        setActivity: () => null,
+        setTaskActivity: () => null,
+        taskByThread: () => undefined,
+      },
+      dataDir: h.dir,
+      outboundRequests,
+      holdMs: 60_000,
+      connectorThread: () => ({}),
+      activeGroupTurnForBot: () => null,
+      notify: () => {},
+      activeRoutineRunForThread: () => null,
+      personalAppScope: () => true,
+    });
+    h.registry.register(PIXEL, OWNER, registration("Work Pixel", { messages: "direct_send,read" }, "android"));
+
+    // 1. Default policy (ask): shows approval card, does not queue until approved.
+    const requestSpy = vi.spyOn(h.jobs, "request");
+    const pendingAllow = h.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: "Arriving in 5m" }));
+    await vi.waitFor(() => expect(appended).toHaveLength(1));
+    expect(requestSpy).not.toHaveBeenCalled();
+    expect(appended[0]!.card).toMatchObject({
+      title: "Send on your behalf?",
+      tool: "PHONE_SEND_SMS",
+      outboundRequest: { tool: "PHONE_SEND_SMS", app: "Phone", calls: [{ app: "Phone", label: "Send sms" }] },
+    });
+    const reqId1 = String(appended[0]!.card!.requestId);
+    expect(outboundRequests.resolve({ threadId: TURN.threadId, requestId: reqId1, behavior: "allow" })).toEqual({ claimed: true, state: "allowed" });
+    const smsJob = await answerNext(h.jobs, PIXEL, () => ({ ok: true, result: { status: "sent", parts: 1 } }));
+    expect(smsJob).toMatchObject({ tool: "PHONE_SEND_SMS", arguments: { to: "+15551234567", text: "Arriving in 5m" } });
+    expect((await pendingAllow as PhoneToolResult).isError).toBeUndefined();
+    expect(h.messages.at(-1)!.message).toMatchObject({
+      kind: "activity",
+      tool: {
+        name: "mcp__device__PHONE_SEND_SMS",
+        summary: "Send SMS on Work Pixel",
+        summaryCode: "chat.notice.phone.write.PHONE_SEND_SMS",
+        summaryParams: { phone: "Work Pixel" },
+      },
+    });
+
+    // 2. Denied approval card refuses without dispatching to the phone.
+    requestSpy.mockClear();
+    const pendingDeny = h.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: "Should not send" }));
+    await vi.waitFor(() => expect(appended).toHaveLength(2));
+    const reqId2 = String(appended[1]!.card!.requestId);
+    outboundRequests.resolve({ threadId: TURN.threadId, requestId: reqId2, behavior: "deny" });
+    const deniedResult = await pendingDeny as PhoneToolResult;
+    expect(deniedResult).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    expect(text(deniedResult)).toContain("the user declined");
+    expect(requestSpy).not.toHaveBeenCalled();
+
+    // 3. Policy "allow" auto-sends without showing a new card.
+    currentBot = bot({ chiefOfStaff: true, outbound: { policy: "allow" } });
+    const pendingAuto = h.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: "Auto sent" }));
+    const autoJob = await answerNext(h.jobs, PIXEL, () => ({ ok: true, result: { status: "sent", parts: 1 } }));
+    expect(autoJob).toMatchObject({ tool: "PHONE_SEND_SMS", arguments: { to: "+15551234567", text: "Auto sent" } });
+    expect((await pendingAuto as PhoneToolResult).isError).toBeUndefined();
+    expect(appended).toHaveLength(2);
+
+    // 4. Policy flip from "allow" to "ask" between hold and beforeDispatch fails closed.
+    const spyGate: Pick<OutboundHold, "hold" | "beforeDispatch"> = {
+      hold: async (input) => {
+        const res = await outboundHold.hold(input);
+        currentBot = bot({ chiefOfStaff: true, outbound: { policy: "ask" } });
+        return res;
+      },
+      beforeDispatch: (input) => outboundHold.beforeDispatch(input),
+    };
+    const hFlip = harness({ bot: () => currentBot, outbound: () => spyGate });
+    hFlip.registry.register(PIXEL, OWNER, registration("Work Pixel", { messages: "direct_send" }, "android"));
+    currentBot = bot({ chiefOfStaff: true, outbound: { policy: "allow" } });
+    const flipSpy = vi.spyOn(hFlip.jobs, "request");
+    const flipResult = await hFlip.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: "Race" })) as PhoneToolResult;
+    expect(flipResult).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    expect(text(flipResult)).toContain("outbound policy changed");
+    expect(flipSpy).not.toHaveBeenCalled();
+
+    // 5. Caller disconnect/abort while waiting on gate.hold prevents dispatch even if the card is later approved.
+    currentBot = bot({ chiefOfStaff: true });
+    requestSpy.mockClear();
+    const ac = new AbortController();
+    const pendingAbort = h.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: "Aborted while waiting" }), ac.signal);
+    await vi.waitFor(() => expect(appended).toHaveLength(3));
+    ac.abort();
+    const reqId3 = String(appended[2]!.card!.requestId);
+    outboundRequests.resolve({ threadId: TURN.threadId, requestId: reqId3, behavior: "allow" });
+    const abortedResult = await pendingAbort as PhoneToolResult;
+    expect(abortedResult).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    expect(text(abortedResult)).toContain("caller went away");
+    expect(requestSpy).not.toHaveBeenCalled();
+
+    // 6. Approval card places `phone` first in calls[0].arguments so long SMS bodies cannot truncate the target phone.
+    let capturedCalls: Array<{ arguments?: unknown }> | undefined;
+    const captureGate: Pick<OutboundHold, "hold" | "beforeDispatch"> = {
+      hold: async (input) => {
+        capturedCalls = input.calls;
+        return outboundHold.hold(input);
+      },
+      beforeDispatch: (input) => outboundHold.beforeDispatch(input),
+    };
+    const hLong = harness({ bot: () => currentBot, outbound: () => captureGate });
+    hLong.registry.register(PIXEL, OWNER, registration("Work Pixel", { messages: "direct_send" }, "android"));
+    const longBody = "A".repeat(500);
+    const pendingLong = hLong.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: longBody }));
+    await vi.waitFor(() => expect(appended).toHaveLength(4));
+    expect(Object.keys(capturedCalls![0]!.arguments as Record<string, unknown>)[0]).toBe("phone");
+    expect(String(appended[3]!.card!.subtitle)).toContain('"phone":"Work Pixel"');
+    outboundRequests.resolve({ threadId: TURN.threadId, requestId: String(appended[3]!.card!.requestId), behavior: "deny" });
+    await pendingLong;
+
+    // 7. Whitespace-only `to` or `text` is rejected before gate.hold is called.
+    const holdSpy = vi.fn<OutboundHold["hold"]>();
+    const hBlank = harness({ bot: () => currentBot, outbound: () => ({ hold: holdSpy, beforeDispatch: () => {} }) });
+    hBlank.registry.register(PIXEL, OWNER, registration("Work Pixel", { messages: "direct_send" }, "android"));
+    const blankTo = await hBlank.handle(call("PHONE_SEND_SMS", { to: "   ", text: "Hi" })) as PhoneToolResult;
+    const blankText = await hBlank.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: " \n " })) as PhoneToolResult;
+    expect(blankTo).toMatchObject({ isError: true, structuredContent: { code: "invalid_input" } });
+    expect(blankText).toMatchObject({ isError: true, structuredContent: { code: "invalid_input" } });
+    expect(holdSpy).not.toHaveBeenCalled();
+
+    // 8. Flipping bot.outbound from "allow" to "ask" while an auto-approved SMS job is queued cancels it before lease.
+    currentBot = bot({ chiefOfStaff: true, outbound: { policy: "allow" } });
+    const blocking = h.jobs.request(PIXEL, "PHONE_LIST_MESSAGES", {}, { active: () => true, timeoutMs: 45_000, offlineText: "offline", online: () => true });
+    const firstJob = (await h.jobs.poll(PIXEL))!;
+    expect(h.jobs.lease(PIXEL, firstJob.id)).toBe(true);
+    const queuedSms = h.handle(call("PHONE_SEND_SMS", { to: "+15551234567", text: "Queued auto SMS" }));
+    // Give handle() a microtask to pass hold + beforeDispatch and enqueue behind `blocking`.
+    await Promise.resolve();
+    await Promise.resolve();
+    currentBot = bot({ chiefOfStaff: true, outbound: { policy: "ask" } });
+    h.jobs.complete(PIXEL, firstJob.id, { ok: true, result: { messages: [] } });
+    await blocking;
+    const gone = new AbortController();
+    const nextPoll = h.jobs.poll(PIXEL, gone.signal);
+    gone.abort();
+    expect(await nextPoll).toBeNull();
+    expect(await queuedSms).toMatchObject({ isError: true, structuredContent: { code: "turn_ended" } });
   });
 });

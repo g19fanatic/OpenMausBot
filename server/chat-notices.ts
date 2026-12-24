@@ -95,6 +95,7 @@ export const CHAT_NOTICE = {
   "chat.notice.phone.write.PHONE_SET_ACCESSORY": "Set accessory on {phone}",
   "chat.notice.phone.write.PHONE_RUN_SCENE": "Run scene on {phone}",
   "chat.notice.phone.write.PHONE_SEND_MESSAGE": "Send message on {phone}",
+  "chat.notice.phone.write.PHONE_SEND_SMS": "Send SMS on {phone}",
   "chat.notice.phone.write.PHONE_SEND_WHATSAPP": "Send whatsapp on {phone}",
   "chat.notice.acpEmpty": "{provider} finished without replying.",
   "chat.notice.kimiSignInExpired": "Kimi's sign-in has expired. Sign in again in Settings → AI.",

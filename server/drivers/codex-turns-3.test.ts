@@ -564,6 +564,32 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.env.OMB_VM_TOKEN).toBe("vm-secret");
   });
 
+  it("mounts the device MCP server with server-side approval and full send-hold timeout", async () => {
+    await fx.create();
+    const dump = join(fx.scratch, "device-mcp.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    expect(fx.instance.adapter.capabilities.deviceMcp).toBe(true);
+
+    await fx.instance.adapter.sendTurn({
+      threadId: "t-device",
+      text: "text Mom",
+      integrations: {
+        device: {
+          command: process.execPath,
+          args: ["/tmp/harness-mcp-proxy.js", "device"],
+          env: { ELECTRON_RUN_AS_NODE: "1", OMB_MCP_TOKEN_DEVICE: "device-secret", OMB_HARNESS_URL: "http://127.0.0.1:8788" },
+        },
+      },
+    });
+    await fx.recorder.until((event) => event.type === "turn.completed");
+
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv).toContain('mcp_servers.device.default_tools_approval_mode="approve"');
+    expect(seen.argv).toContain("mcp_servers.device.tool_timeout_sec=715");
+    expect(seen.argv.join(" ")).not.toContain("device-secret");
+    expect(seen.env.OMB_MCP_TOKEN_DEVICE).toBe("device-secret");
+  });
+
   it("sends the local provider when the picker id is custom-encoded", async () => {
     await fx.create({ environment: { UNSLOTH_STUDIO_AUTH_TOKEN: "unsloth-secret" } });
     const dump = join(fx.scratch, "dump.json");

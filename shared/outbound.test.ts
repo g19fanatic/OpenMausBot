@@ -39,6 +39,9 @@ describe("isOutboundTool", () => {
       // Publishing an app puts it on the public web.
       "mcp__agents__publish_app",
       "publish_app",
+      // Direct carrier SMS from a paired phone sends directly to a person.
+      "PHONE_SEND_SMS",
+      "mcp__device__PHONE_SEND_SMS",
     ]) {
       expect(isOutboundTool(name), name).toBe(true);
     }
@@ -74,6 +77,12 @@ describe("isOutboundTool", () => {
       "mcp__telnyx__list_api_endpoints",
       "mcp__telnyx__get_api_endpoint_schema",
       "mcp__agents__check_app_hosting",
+      "PHONE_LIST_MESSAGE_THREADS",
+      "PHONE_LIST_MESSAGES",
+      "PHONE_SEARCH_MESSAGES",
+      "mcp__device__PHONE_LIST_MESSAGE_THREADS",
+      "mcp__device__PHONE_LIST_MESSAGES",
+      "mcp__device__PHONE_SEARCH_MESSAGES",
       "Bash",
       "Read",
       "Edit",
