@@ -65,7 +65,7 @@ export function createCloudLendingTurns(deps: CloudLendingTurnsDeps) {
 
   /** The prompt line of a run that acts for the owner names its routine, so its later runs in one conversation read it as theirs. */
   function ownerRoutineLine(botId: string, threadId: string, automation: RoutineRunTrigger | undefined, runId: string | undefined): Pick<Message, "ownerRoutineId"> {
-    const owned = deps.cloudHome && runId ? ownedRun(botId, threadId) : null;
+    const owned = runId ? ownedRun(botId, threadId) : null;
     return owned && owned.run.id === runId && ownersRoutineRun(automation, owned.ownership) ? { ownerRoutineId: owned.run.routineId } : {};
   }
 

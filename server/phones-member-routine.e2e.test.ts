@@ -193,6 +193,97 @@ it("the desk editing the owner's routine refuses the phone to it until the owner
   await settle();
 }, 120_000);
 
+it("a routine created and run via chat trigger-requests by the owner reaches the phone, while a client's chat-created routine cannot", async () => {
+  const triggerReq = async (token: string, body: unknown) => {
+    const response = await fetch(url + "/api/internal/trigger-requests", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    return { status: response.status, body: await response.json() as any };
+  };
+  const mintAgents = async (botId: string, threadId: string) => {
+    const response = await fetch(url + "/api/testing/internal-capability", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-openmausbot-test-capability": key },
+      body: JSON.stringify({ botId, threadId, kind: "agents" }),
+    });
+    expect(response.status).toBe(201);
+    return (await response.json() as any).token as string;
+  };
+
+  // Owner's clean chat turn creates a scheduled routine and immediately runs it via chat ("Run it now").
+  const ownerThread = (await api("POST", `/api/bots/${chief.id}/tasks`, { title: "SMS summary setup" })).body.task.threadId as string;
+  await launched("Set up my text summary", async () => {
+    expect((await api("POST", `/api/bots/${chief.id}/messages`, { threadId: ownerThread, text: "Set up my text summary" })).status).toBe(202);
+  });
+  const agentsToken = await mintAgents(chief.id, ownerThread);
+  const created = await triggerReq(agentsToken, {
+    fromBotId: chief.id,
+    fromThreadId: ownerThread,
+    action: "create",
+    kind: "schedule",
+    routine: {
+      name: "Chat-created owner summary",
+      instructions: "Chat-created owner summary: check my phone.",
+      schedule: { type: "interval", everyMinutes: 60 },
+    },
+  });
+  expect(created.status).toBe(201);
+  expect(created.body.state).toBe("applied");
+  const ownerRoutineId = created.body.result.resultId as string;
+  expect(ownerRoutineId).toBeTruthy();
+
+  // Trigger run_now from the owner's chat turn, then settle the chat turn so the queued routine run launches.
+  const ran = await triggerReq(agentsToken, { fromBotId: chief.id, fromThreadId: ownerThread, action: "run_now", triggerId: ownerRoutineId });
+  expect(ran.status).toBe(201);
+  expect(ran.body.state).toBe("applied");
+  const ownerRunId = ran.body.result.resultId as string;
+  await launched("Chat-created owner summary: check my phone.", async () => {
+    writeFileSync(release, "");
+    await vi.waitFor(async () => {
+      const targetRun = (await api("GET", "/api/routines")).body.runs.find((one: { id: string }) => one.id === ownerRunId);
+      expect(targetRun?.threadId).toBeTruthy();
+    }, { timeout: 15_000 });
+    rmSync(release, { force: true });
+  });
+  const ownerRunThread = (await api("GET", "/api/routines")).body.runs.find((one: { id: string }) => one.id === ownerRunId).threadId as string;
+  const answer = rpc(await mint(chief.id, ownerRunThread), "tools/call", { name: "PHONE_LIST_EVENTS", arguments: RANGE });
+  const { job } = (await phone("GET", "/api/phones/self/jobs")).body;
+  expect(job).toMatchObject({ tool: "PHONE_LIST_EVENTS" });
+  expect((await phone("POST", `/api/phones/self/jobs/${job.id}/lease`)).body).toEqual({ active: true });
+  expect((await phone("POST", `/api/phones/self/jobs/${job.id}/result`, { ok: true, result: { events: [] } })).body).toEqual({ ok: true });
+  expect((await answer).body.result.isError).toBeUndefined();
+  await settle();
+
+  // Security invariant: a client-scope session's chat turn creating a routine must NEVER gain owner authorship.
+  const deskThread = (await api("POST", `/api/bots/${chief.id}/tasks`, { title: "Desk setup" }, desk.token)).body.task.threadId as string;
+  await launched("Desk asks for routine", async () => {
+    expect((await api("POST", `/api/bots/${chief.id}/messages`, { threadId: deskThread, text: "Desk asks for routine" }, desk.token)).status).toBe(202);
+  });
+  const deskAgentsToken = await mintAgents(chief.id, deskThread);
+  const deskCreated = await triggerReq(deskAgentsToken, {
+    fromBotId: chief.id,
+    fromThreadId: deskThread,
+    action: "create",
+    kind: "schedule",
+    routine: {
+      name: "Chat-created desk summary",
+      instructions: "Chat-created desk summary: try phone.",
+      schedule: { type: "interval", everyMinutes: 60 },
+    },
+  });
+  expect(deskCreated.status).toBe(201);
+  const deskRoutineId = deskCreated.body.result.resultId as string;
+  await settle();
+  const deskRun = await run(deskRoutineId, "Chat-created desk summary: try phone.");
+  const deskRefused = (await rpc(await mint(chief.id, deskRun.threadId), "tools/call", { name: "PHONE_LIST_EVENTS", arguments: RANGE })).body.result;
+  expect(deskRefused).toMatchObject({ isError: true, content: [{ text: NOT_OWNER_TEXT }] });
+  await noJobReachesThePhone();
+  await settle();
+}, 120_000);
+
 it("where sign-in lets several people in, the desktop offers no phone, even to the owner's own turn", async () => {
   // A turn of the owner's own at this machine, in a conversation of their own (the Chief's main chat now holds the
   // desk's routine reports), has the phone until then.

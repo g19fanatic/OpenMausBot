@@ -129,6 +129,8 @@ export interface AutomationReportDeps {
   /** A line the app adds under a run's reply or its failure line, in the language of the chat it reports to, taken once
    * (host/refused-lending.ts, host/no-terminal.ts): it is said even when the bot's reply is quiet. */
   notes?: { has(runId: string): boolean; take(runId: string, language: string | undefined): string | null };
+  /** True when the run was an owner-authored, non-webhook run so its posted report never poisons the chat even if deleted later. */
+  isOwnersRun?(run: RoutineRun): boolean;
 }
 
 /** The reply with the app's own line under it, apart from the bot's words. */
@@ -358,13 +360,15 @@ export function createAutomationReports(deps: AutomationReportDeps) {
     const files = recovered ? [] : sentWith(run, source);
     const widgets = line.kind === "reply" && !recovered ? widgetsOf(run).filter((widget) => !copyOf(run, target.threadId, widget.id)) : [];
     const textless = widgets.length > 0 && !reply.text && !files.length;
+    const ownerReport = deps.isOwnersRun?.(run) === true;
     const posted = textless ? undefined : store.appendMessage(target.threadId, {
       role: "bot", kind: "text", text: reply.text,
       ...(files.length ? { attachments: files } : {}),
+      ...(ownerReport ? { ownerReport: true } : {}),
       automation: lineOf(run, line.kind === "failure" ? { failed: true, ...(run.partial ? { partial: true as const } : {}) } : recovered ? { recovered: true } : asks ? { needsYou: true, question: reply.question! } : {}),
     });
     const copies = widgets.map((widget) => store.appendMessage(target.threadId, {
-      role: "bot", kind: "widget", text: widget.text, widget: { ...widget.widget! }, automation: lineOf(run, { copyOf: widget.id }),
+      role: "bot", kind: "widget", text: widget.text, widget: { ...widget.widget! }, ...(ownerReport ? { ownerReport: true } : {}), automation: lineOf(run, { copyOf: widget.id }),
     }));
     deps.routines()?.noteReport(run.id, { state: "posted", threadId: target.threadId, messageId: (posted ?? copies[0]!).id });
     deps.wrote(target.bot, target.threadId);

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { cloudHomeLendingRefusal, createCloudRoutineAuthors, type CloudLendingRefusal, type CloudLendingTurn } from "../cloud-lending.ts";
+import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownersRoutineRun, type CloudLendingRefusal, type CloudLendingTurn } from "../cloud-lending.ts";
 import type { OutboundHold } from "../outbound-hold.ts";
 import { personKey } from "../person-key.ts";
 import type { PhoneBot, PhonePlace } from "../phones/access.ts";
@@ -14,7 +14,7 @@ import { adoptExistingRoutines, desktopLendingTurn, desktopPhonesOffered } from 
 import { PhoneRegistry } from "../phones/registry.ts";
 import { createPhoneSends } from "../phones/sends.ts";
 import type { LoopbackTrust, RequestAuth } from "../request-auth.ts";
-import type { Routine } from "../routines.ts";
+import type { Routine, RoutineRun } from "../routines.ts";
 import { createPhoneRoutes, PHONE_ACCESS_CHANGED, phoneKey } from "../routes/phones.ts";
 import type { SessionRegistry } from "../sessions.ts";
 import type { BotRecord, Store } from "../store.ts";
@@ -201,6 +201,33 @@ export function createPhones(deps: PhonesDeps) {
       if (!routineAuthors) return;
       if (!deps.ownerOrAdmin(auth)) routineAuthors.forget(routine.id);
       else if (ownersAgain) routineAuthors.record(routine.id, routine);
+    },
+    /** True when `routineId` is currently recorded as owner-authored in desktop `owner-routines.json`. */
+    routineIsOwners(routineId: string | undefined): boolean {
+      const manager = deps.routines(), routine = routineId ? (manager?.routineHeld ? manager.routineHeld(routineId) : manager?.listRoutines().find((candidate) => candidate.id === routineId)) : undefined;
+      return Boolean(routine && routineAuthors?.authored(routine.id, routine));
+    },
+    /** Updates desktop `owner-routines.json` (and owner-started runs) after a chat/card routine mutation. */
+    routineApplied(action: string, resultId: string | undefined, wasOwners: boolean, ownersTurn: boolean, recordOwnerStarted?: (runId: string) => void): void {
+      if (!resultId) return;
+      if (action === "delete") { routineAuthors?.remove(resultId); return; }
+      if (action === "run_now") { if (ownersTurn) recordOwnerStarted?.(resultId); return; }
+      const manager = deps.routines(), routine = manager?.routineHeld ? manager.routineHeld(resultId) : manager?.listRoutines().find((candidate) => candidate.id === resultId);
+      if (ownersTurn && (action === "create" || ((action === "update" || action === "pause" || action === "resume") && wasOwners))) {
+        if (routine) routineAuthors?.record(routine.id, routine);
+      } else if (action === "update" || action === "pause" || action === "resume") {
+        routineAuthors?.forget(resultId);
+      }
+    },
+    /** True when a completed routine run was owner-authored and non-webhook, so its report never poisons chats later. */
+    isOwnersRun(run: RoutineRun, authors: typeof routineAuthors, ownerStarted: (runId: string) => boolean): boolean {
+      const activeAuthors = authors ?? routineAuthors;
+      const manager = deps.routines(), routine = manager?.routineHeld ? manager.routineHeld(run.routineId) : manager?.listRoutines().find((candidate) => candidate.id === run.routineId);
+      const ownerAuthored = Boolean(activeAuthors && routine && activeAuthors.authored(run.routineId, {
+        ...routine, prompt: run.prompt, target: run.target, botId: run.botId, groupId: run.groupId, attachments: run.attachments, runOn: run.runOn,
+      }));
+      const trigger = run.triggerSource ?? (run.manual ? "manual" : "schedule");
+      return ownersRoutineRun(trigger, { triggerSource: trigger, ownerStarted: trigger === "manual" ? ownerStarted(run.id) : trigger !== "webhook", ownerAuthored });
     },
     close: () => { unsubscribe(); jobs.close(); },
   };

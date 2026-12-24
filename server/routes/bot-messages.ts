@@ -121,7 +121,7 @@ export interface BotMessageRouteDeps {
   resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: string, behavior: Behavior): boolean;
   resolveAndSendTeamSetup(res: ServerResponse, args: { botId: string; threadId: string; requestId: string; behavior: string }, ownerReview: boolean): Promise<boolean>;
   resolveAndSendMcp(res: ServerResponse, args: { botId: string; threadId: string; requestId: string; behavior: string }, ownerReview: boolean): Promise<boolean>;
-  resolveAndSendRoutine(res: ServerResponse, args: CardAnswer & { callerRole?: string }): boolean;
+  resolveAndSendRoutine(res: ServerResponse, args: CardAnswer & { callerRole?: string; isOwner?: boolean }): boolean;
   resolveAndSendProfile(res: ServerResponse, args: CardAnswer): boolean;
   resolveAndSendModel(res: ServerResponse, args: CardAnswer): boolean;
   resolveSkillRequest(args: CardAnswer & { behavior: Behavior; reviewedSha256?: string; decisions?: Record<string, "allow" | "deny">; reviewedSha256ByStage?: Record<string, string> }): SkillResolution;
@@ -752,7 +752,7 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
         if (await resolveAndSendTeamSetup(res, answer, ownerReview(auth, req))) return;
         if (await resolveAndSendMcp(res, answer, ownerReview(auth, req))) return;
         const callerRole = sessionRoleOf(auth);
-        if (resolveAndSendRoutine(res, { botId: bot.id, botName: bot.name, threadId: bot.threadId, requestId: String(body.requestId), behavior, ...(callerRole ? { callerRole } : {}) })) return;
+        if (resolveAndSendRoutine(res, { botId: bot.id, botName: bot.name, threadId: bot.threadId, requestId: String(body.requestId), behavior, isOwner: ownerReview(auth, req), ...(callerRole ? { callerRole } : {}) })) return;
         if (resolveAndSendProfile(res, { botId: bot.id, botName: bot.name, threadId: bot.threadId, requestId: String(body.requestId), behavior })) return;
         if (resolveAndSendModel(res, { botId: bot.id, botName: bot.name, threadId: bot.threadId, requestId: String(body.requestId), behavior })) return;
         if (sendSkillResolution(res, resolveSkillRequest({
@@ -831,7 +831,7 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
           if (!routineBotId) return json(res, 400, { error: "this routine request has no valid owner" });
           const routineOwner = store.bot(routineBotId);
           const callerRole = sessionRoleOf(auth);
-          if (resolveAndSendRoutine(res, { botId: routineBotId, botName: routineOwner?.name, threadId, requestId, behavior, ...(callerRole ? { callerRole } : {}) })) return;
+          if (resolveAndSendRoutine(res, { botId: routineBotId, botName: routineOwner?.name, threadId, requestId, behavior, isOwner: ownerReview(auth, req), ...(callerRole ? { callerRole } : {}) })) return;
         }
         const setupCard = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId && message.card.teamSetupRequest);
         if (setupCard) {

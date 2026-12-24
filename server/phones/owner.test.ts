@@ -79,6 +79,13 @@ describe("whose turn may use the desktop owner's phones", () => {
     // Written by a client session, or changed by one since the owner wrote it.
     expect(owners(base({ thread: [said("m1"), reply("a1", { automation: { routineId: ROUTINE } })] }), deps({ written: [] }))).toBe(false);
     expect(owners(base({ thread: [said("m1"), reply("a1", { kind: "routine.run", routineRun: { routineId: ROUTINE } })] }), deps({ written: [] }))).toBe(false);
+    // An owner-authored report stamped with ownerReport survives later routine deletion without poisoning the chat.
+    expect(owners(base({ thread: [said("m1"), reply("a1", { automation: { routineId: "deleted-owner-routine" }, ownerReport: true })] }), deps({ written: [] }))).toBe(true);
+    // Webhooks still poison even if ownerReport were somehow set.
+    expect(owners(base({ thread: [said("m1"), reply("w1", { webhookPost: true, ownerReport: true })] }))).toBe(false);
+    // desktopLendingTurn forwards ownersRoutine to deps.ownerWrote.
+    expect(desktopLendingTurn(base(), deps()).ownersRoutine?.(ROUTINE)).toBe(true);
+    expect(desktopLendingTurn(base(), deps({ written: [] })).ownersRoutine?.(ROUTINE)).toBe(false);
   });
 
   it("a routine's run is the owner's only when the owner wrote it, unchanged, and a schedule, a restart or the owner started it", () => {

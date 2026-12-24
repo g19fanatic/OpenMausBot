@@ -15,6 +15,8 @@ export type DesktopLine = Line & {
   relayed?: boolean;
   automation?: { routineId?: string };
   routineRun?: { routineId?: string };
+  /** Server-set only: this report came from an owner-authored, non-webhook run (survives later routine deletion). */
+  ownerReport?: boolean;
 };
 export type DesktopTurn = Omit<CloudLendingTurn, "thread"> & { thread: readonly DesktopLine[] };
 
@@ -76,10 +78,11 @@ export function desktopLendingTurn(base: DesktopTurn, deps: DesktopOwnerDeps): C
     },
     // Off a Cloud the work a conversation was opened with is vouched for by its origin, as a bot's ask is, not by who opened it.
     botOpened: false,
+    ownersRoutine: deps.ownerWrote,
     reportsFromOthers: base.thread.some((line) => {
       if (line.webhookPost === true) return true;
       const routine = routineOf(line);
-      return routine !== undefined && !deps.ownerWrote(routine);
+      return routine !== undefined && line.ownerReport !== true && !deps.ownerWrote(routine);
     }),
     // Written comes from the harness's record of who wrote the routine (server/index.ts). Started: a schedule or a restart
     // starts it on its writer's behalf; by hand, only the owner's own start counts; a webhook never.

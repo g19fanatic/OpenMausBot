@@ -1001,6 +1001,7 @@ function cloudRoutineRunIsOwners(run: RoutineRun | null | undefined, botId: stri
   }) === true;
 }
 
+function recordOwnerStartedRun(runId: string): void { if (ownerStartedRoutineRuns.size >= 2_000) ownerStartedRoutineRuns.delete(ownerStartedRoutineRuns.values().next().value!); ownerStartedRoutineRuns.add(runId); }
 /** Approving a change never makes anyone else's routine the owner's: `wasOwners` is taken before the change. */
 function cloudOwnerApplied(action: string, routineId: string | undefined, wasOwners: boolean): void {
   if (action === "create" || ((action === "update" || action === "pause" || action === "resume") && wasOwners)) cloudOwnersRoutine(routineId);
@@ -5554,7 +5555,7 @@ const activityNotice = (threadId: string, text: string) => { store.appendMessage
   engine: (selection) => { const instance = registry.get(selection.instanceId); return instance ? { model: cloudEngine(instance, selection.model).name, shell: supportsWorkspaceFiles(instance.driverKind) } : undefined; }, bot: (botId) => store.bot(botId) ?? undefined, routines: (botId) => routines?.listRoutines().filter((routine) => routine.botId === botId) ?? [] });
 const placeMoves = createPlaceMoves({ home: CLOUD_PERSONAL ? "my-cloud" : CLOUD_HOME ? "team-cloud" : null, folder: (botId, threadId) => messageFileRootsForThread(botId, threadId)[0], vps: (botId) => store.bot(botId)?.cloudBackend === "vps", language: threadLanguage, notice: activityNotice });
 let routines: RoutineManager | null = null;
-const automationReports = createAutomationReports({ store, routines: () => routines, busy: threadBusy, wrote: markTaskContextExternallyUpdated, brief: (run, turnId) => proactive.runSettled(run, turnId), threadLanguage, notes: { has: (id) => refusedLending.notes.has(id) || noTerminal.notes.has(id), take: (id, language) => [refusedLending.notes.take(id, language), noTerminal.notes.take(id, language)].filter(Boolean).join("\n\n") || null },
+const automationReports = createAutomationReports({ store, routines: () => routines, busy: threadBusy, wrote: markTaskContextExternallyUpdated, brief: (run, turnId) => proactive.runSettled(run, turnId), threadLanguage, notes: { has: (id) => refusedLending.notes.has(id) || noTerminal.notes.has(id), take: (id, language) => [refusedLending.notes.take(id, language), noTerminal.notes.take(id, language)].filter(Boolean).join("\n\n") || null }, isOwnersRun: (run) => phones.isOwnersRun(run, cloudRoutineAuthors, (id) => ownerStartedRoutineRuns.has(id)),
   notify: (kind, bot, threadId, detail, run) => notify(buildNotification(kind, bot, threadId, detail, { avatarUrl: bot.avatarUrl, routine: isScheduledRun(run), pushLine: routineRunPushLine(run) }), { routine: true }) });
 const proactive = createProactive({ store, cfg, composio, registry, dataDir: DATA_DIR, ideas: (botId) => memoryUpkeep.ideas(botId), ...firstHourHooks.proactive, team: Boolean(HOSTED_WORKSPACE || CLOUD_TEAM), frozen: moveFreeze.frozen, routines: () => routines, routineModel: (routine) => routineRunModel(routine, { ...routineModelChecks, threadModel: turnSelection, givesWay: modelGivesWay, continued: (r) => { const thread = previousEventThread(routines?.listRuns() ?? [], { id: "", routineId: r.id, botId: r.botId }); return thread && store.taskByThread(r.botId, thread) ? thread : null; } }), mainThread: botMainThread, threadBusy, notify, helpers: { decider, extractor }, cloud: Boolean(CLOUD_HOME || HOSTED_WORKSPACE || CLOUD_TEAM),
   engineName: (instanceId) => engineName(instanceId), hostTimeZone: () => (CLOUD_HOME ? undefined : hostTimeZone()), decide: (row) => appendDecision(DATA_DIR, row), stale: shouldIgnoreProviderEvent, release: (threadId) => watchdog.setWaitingOnHuman(threadId, false),
@@ -9137,11 +9138,11 @@ const { mcpRequests, mcpSignInCards, mcpServerDeps, resolveAndSendMcp, mcpServer
 const routineTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 /** Routine changes apply on their own since Triggers v2; a card left open from before is expired, never confirmed. A bot's
  * routine script waits on its card until the person confirms it (routine-request-script.ts). */
-function resolveAndSendRoutine(res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string; callerRole?: string }): boolean {
+function resolveAndSendRoutine(res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string; callerRole?: string; isOwner?: boolean }): boolean {
   const message = store.messagesFor(args.threadId).find((candidate) => candidate.card?.requestId === args.requestId && candidate.card.routineRequest);
   if (!message?.card) return false;
   if (message.card.answered) return sendRoutineResolution(res, { claimed: true, state: "already_settled", behavior: message.card.answered });
-  if (awaitsScriptApproval(message.card.routineRequest)) return sendRoutineResolution(res, routineRequests.resolve(args));
+  if (awaitsScriptApproval(message.card.routineRequest)) { const op = message.card.routineRequest?.operation; const wasOwners = !CLOUD_HOME && op?.action !== "create" && op && "routineId" in op ? phones.routineIsOwners(op.routineId) : false; const resolved = routineRequests.resolve(args); if (!CLOUD_HOME && resolved.state === "applied") phones.routineApplied(resolved.action, resolved.resultId, wasOwners, args.isOwner === true && !isRestrictedRole(args.callerRole), recordOwnerStartedRun); return sendRoutineResolution(res, resolved); }
   store.patchMessage(args.threadId, message.id, { card: { ...message.card, expired: true, options: [] } });
   json(res, 410, { error: "This routine request is from before triggers applied on their own. Ask the bot again and it will set it up directly." });
   return true;
@@ -12351,10 +12352,7 @@ ROUTES.push(
     phonesRoutineAuthors: phones.routineAuthors,
     phonesRoutineEdited: (auth, routine, ownerPrompt) => phones.routineEdited(auth, routine, ownerPrompt),
     moveFrozen: () => moveFreeze.frozen(),
-    recordOwnerStartedRun: (runId) => {
-      if (ownerStartedRoutineRuns.size >= 2_000) ownerStartedRoutineRuns.delete(ownerStartedRoutineRuns.values().next().value!);
-      ownerStartedRoutineRuns.add(runId);
-    },
+    recordOwnerStartedRun,
   }),
   createBotSoulHistoryRoutes({
     store,
@@ -13087,10 +13085,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const proposedInput = { ...request.proposal, forBot };
         const roleMutationError = rbac.authorizeRoutineMutation(activeRole, from.id, proposedInput); if (roleMutationError) return json(res, 403, { error: roleMutationError });
         if (proposedInput.action !== "create" && (proposedInput.action === "update" ? outsideWorkStaysHere(fromThreadId) : cloudGuestDriven(fromThreadId)) && !outsideLineage.routineRunsConfined(String(proposedInput.routineId))) return json(res, 403, { error: OUTSIDE_STAYS_HERE });
-        const wasOwners = proposedInput.action !== "create" && typeof proposedInput.routineId === "string" ? cloudRoutineIsOwners(proposedInput.routineId) : false;
+        const wasOwners = proposedInput.action !== "create" && typeof proposedInput.routineId === "string" ? (CLOUD_HOME ? cloudRoutineIsOwners(proposedInput.routineId) : phones.routineIsOwners(proposedInput.routineId)) : false;
         const run = activeRoutineRunForThread(fromThreadId), othersWait = run?.eventSource === "wait" && run.waitSetBy !== "owner"; // a wait's follow-up is the owner's only when the turn that set the wait was
         const outside = outsideLineage.routineFromOutside(fromThreadId);
         const ownersTurn = !outside && !othersWait && (cloudOwnerOnlyThread(fromThreadId) || cloudRoutineRunIsOwners(run, from.id, fromThreadId));
+        const desktopOwnersTurn = !CLOUD_HOME && !outside && !othersWait && !isRestrictedRole(activeRole) && phones.turnOwner(internalCapability) !== null;
         const ownersLevel = !outside && !othersWait && CLOUD_HOME && !cloudGuestDriven(fromThreadId) && (proposedInput.action === "create" ||
           cloudRoutineAuthors?.writer(String(proposedInput.routineId)) === CLOUD_OWNER_KEY) && (run?.threadId === fromThreadId || ownerSpokeOnly(store.messagesFor(fromThreadId), cloudThreadStarters(fromThreadId), cloudProvenOwnerPerson, cloudCardAnswerer));
         const proposed = await routineRequests.submit({
@@ -13105,6 +13104,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         rbac.stampCreatedRoutine(activeRole, appliedResult);
         const proposedCard = store.messagesFor(fromThreadId).find((message) => message.id === proposed.messageId)?.card;
           // Applied at once: in the owner's proven conversation the routine is theirs; elsewhere it runs at that conversation's level (ownersLevel: only the owner spoke, whatever bots posted).
+        if (!CLOUD_HOME) phones.routineApplied(appliedResult?.action ?? "", appliedResult?.resultId, wasOwners, desktopOwnersTurn, recordOwnerStartedRun);
         const applied = CLOUD_HOME ? appliedResult : undefined;
         if (applied?.resultId && ownersTurn) cloudOwnerApplied(applied.action, applied.resultId, wasOwners);
         else if (applied?.resultId && (applied.action === "create" || applied.action === "update")) {

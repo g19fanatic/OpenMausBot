@@ -371,8 +371,8 @@ export function addSentChats(store: ChatStore, dataDir: string, sourceDataDir: s
   const result: SentChatsResult = { conversations: 0, messages: 0, accepted: [], waiting: [], removed: [] };
   for (const conversation of sent) {
     if (busy(conversation.threadId)) { result.waiting.push(conversation.threadId); continue; }
-    // A routine line's owner tag is this server's own record (cloud-lending.ts ownersRoutineLine): no sent row keeps one.
-    const rows = conversation.rows.map(({ ownerRoutineId: _ownerRoutineId, ...row }) => row);
+    // A routine line's owner tags are this server's own record (cloud-lending.ts ownersRoutineLine, phones/owner.ts ownerReport): no sent row keeps them.
+    const rows = conversation.rows.map(({ ownerRoutineId: _ownerRoutineId, ownerReport: _ownerReport, ...row }) => row);
     const arriving = { ...conversation, rows: owner ? stampOwner(rows, owner) : rows };
     const from = conversation.room === undefined ? botSide(store, arriving) : roomSide(store, arriving);
     if (from === "waiting" || from === "removed") { result[from].push(conversation.threadId); continue; }
