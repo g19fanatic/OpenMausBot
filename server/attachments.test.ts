@@ -63,7 +63,10 @@ const {
   __resetAttachmentAccountingForTests,
   attachmentStorageUsage,
   attachmentsMaxBytes,
+  attachmentsRollingEnabled,
   clearAttachments,
+  configureRollingAttachmentEviction,
+  evictOldestAttachments,
   keptAttachmentNames,
   offerAttachmentClear,
   cleanupStaleAttachmentPartials,
@@ -1011,5 +1014,59 @@ describe("clearing attachments from Settings", () => {
 
     expect(clearAttachments(new Set())).toEqual({ removed: 0, freedBytes: 0, failed: 0 });
     expect(existsSync(partial)).toBe(true);
+  });
+
+  it("parses OMB_ATTACHMENTS_ROLLING opt-in flag safely", () => {
+    expect(attachmentsRollingEnabled({})).toBe(false);
+    expect(attachmentsRollingEnabled({ OMB_ATTACHMENTS_ROLLING: "0" })).toBe(false);
+    expect(attachmentsRollingEnabled({ OMB_ATTACHMENTS_ROLLING: "false" })).toBe(false);
+    for (const value of ["1", "true", "TRUE", "yes", "on"]) {
+      expect(attachmentsRollingEnabled({ OMB_ATTACHMENTS_ROLLING: value })).toBe(true);
+    }
+  });
+
+  it("evicts oldest non-protected attachments first and stops once enough space is freed", () => {
+    const oldest = saveImage(Buffer.from("a".repeat(200)), "image/png");
+    const middle = saveImage(Buffer.from("b".repeat(200)), "image/png");
+    const newer = saveImage(Buffer.from("c".repeat(200)), "image/png");
+    const kept = saveImage(Buffer.from("k".repeat(200)), "image/png");
+    const fresh = saveImage(Buffer.from("f".repeat(200)), "image/png");
+    age(oldest.path, ATTACHMENT_CLEAR_MIN_AGE_MS + 30_000);
+    age(kept.path, ATTACHMENT_CLEAR_MIN_AGE_MS + 25_000);
+    age(middle.path, ATTACHMENT_CLEAR_MIN_AGE_MS + 20_000);
+    age(newer.path, ATTACHMENT_CLEAR_MIN_AGE_MS + 10_000);
+
+    const evicted = evictOldestAttachments(300, new Set([nameOf(kept.path)]));
+    expect(evicted).toEqual({ removed: 2, freedBytes: 400 });
+    expect(existsSync(oldest.path)).toBe(false);
+    expect(existsSync(middle.path)).toBe(false);
+    expect(existsSync(newer.path)).toBe(true);
+    expect(existsSync(kept.path)).toBe(true);
+    expect(existsSync(fresh.path)).toBe(true);
+  });
+
+  it("rolls over oldest attachments automatically on upload when rolling eviction is enabled, and fails closed when kept is unavailable", () => {
+    const oldest = saveImage(Buffer.from("old"), "image/png");
+    const protectedAvatar = saveImage(Buffer.from("avatar"), "image/png");
+    truncateSync(oldest.path, ATTACHMENTS_MAX_BYTES - 32);
+    age(oldest.path, ATTACHMENT_CLEAR_MIN_AGE_MS + 20_000);
+    age(protectedAvatar.path, ATTACHMENT_CLEAR_MIN_AGE_MS + 30_000);
+    __resetAttachmentAccountingForTests();
+
+    try {
+      // Null kept provider fails closed (never evicts without knowing what is protected).
+      configureRollingAttachmentEviction(() => null, true);
+      expect(() => saveImage(Buffer.from("x".repeat(100)), "image/png")).toThrow(/storage is full/);
+      expect(existsSync(oldest.path)).toBe(true);
+
+      // With kept provider active, oldest non-protected attachment is evicted and upload succeeds.
+      configureRollingAttachmentEviction(() => new Set([nameOf(protectedAvatar.path)]), true);
+      const uploaded = saveImage(Buffer.from("x".repeat(100)), "image/png");
+      expect(existsSync(uploaded.path)).toBe(true);
+      expect(existsSync(oldest.path)).toBe(false);
+      expect(existsSync(protectedAvatar.path)).toBe(true);
+    } finally {
+      configureRollingAttachmentEviction(null, false);
+    }
   });
 });

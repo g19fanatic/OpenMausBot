@@ -45,7 +45,13 @@ export function attachmentsMaxBytes(env: NodeJS.ProcessEnv = process.env): numbe
   return env.OMB_CLOUD_ROLE === "home" || env.OMB_CLOUD_ROLE === "team" ? CLOUD_HOME_ATTACHMENTS_MAX_BYTES : DEFAULT_ATTACHMENTS_MAX_BYTES;
 }
 
-/** Never evict: prompts refer to attachment paths, so at this ceiling a new upload gets an explicit 507. */
+/** Opt-in rolling eviction (`OMB_ATTACHMENTS_ROLLING=1`): when full, removes oldest non-protected attachments to make room. */
+export function attachmentsRollingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.OMB_ATTACHMENTS_ROLLING?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+/** Default is never evict (explicit 507 at ceiling); opt-in rolling eviction can be enabled via OMB_ATTACHMENTS_ROLLING=1. */
 export const ATTACHMENTS_MAX_BYTES = attachmentsMaxBytes();
 
 function formatStoreLimit(bytes: number): string {
@@ -270,8 +276,63 @@ export function offerAttachmentClear(offered: boolean): void {
   clearOffered = offered;
 }
 
+let rollingEvictionEnabled = attachmentsRollingEnabled();
+let rollingKeptProvider: (() => ReadonlySet<string> | null) | null = null;
+
+/** Wires opt-in rolling attachment eviction. When `keptProvider` returns null (startup not ready), eviction fails closed. */
+export function configureRollingAttachmentEviction(
+  keptProvider: (() => ReadonlySet<string> | null) | null,
+  enabled = attachmentsRollingEnabled(),
+): void {
+  rollingKeptProvider = keptProvider;
+  rollingEvictionEnabled = enabled;
+}
+
 /** A file this new may still be on its way into a message or a turn, so a clear leaves it. */
 export const ATTACHMENT_CLEAR_MIN_AGE_MS = 10 * 60 * 1000;
+
+/** Rolling eviction: removes oldest committed files (excluding `kept`, upload partials, and files newer than
+ * ATTACHMENT_CLEAR_MIN_AGE_MS) until at least `bytesNeeded` are freed or no eligible files remain. */
+export function evictOldestAttachments(
+  bytesNeeded: number,
+  kept: ReadonlySet<string>,
+  now = Date.now(),
+): { removed: number; freedBytes: number } {
+  if (bytesNeeded <= 0) return { removed: 0, freedBytes: 0 };
+  ensureAttachmentsDir();
+  const candidates: Array<{ name: string; path: string; mtimeMs: number; size: number }> = [];
+  for (const entry of readdirSync(ATTACHMENTS_DIR, { withFileTypes: true })) {
+    if (!entry.isFile() || PARTIAL_NAME.test(entry.name) || kept.has(entry.name)) continue;
+    const path = join(ATTACHMENTS_DIR, entry.name);
+    try {
+      const { mtimeMs, size } = statSync(path);
+      if (now - mtimeMs < ATTACHMENT_CLEAR_MIN_AGE_MS) continue;
+      candidates.push({ name: entry.name, path, mtimeMs, size });
+    } catch {
+    }
+  }
+  candidates.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+  let removed = 0;
+  let freedBytes = 0;
+  const gone: string[] = [];
+  for (const candidate of candidates) {
+    if (freedBytes >= bytesNeeded) break;
+    try {
+      unlinkSync(candidate.path);
+      gone.push(candidate.name);
+      removed += 1;
+      freedBytes += candidate.size;
+    } catch {
+    }
+  }
+  if (gone.length) {
+    dropBoxUploadCopies(gone);
+    dropKeptOriginals(gone);
+    dropOrphanKeptOriginals(ATTACHMENTS_DIR);
+    invalidateAttachmentAccounting();
+  }
+  return { removed, freedBytes };
+}
 
 /** The person's Clear in Settings: every stored file older than a few minutes goes, except the ones `kept` holds
  * (pictures, routine files). A message that showed a removed file shows it missing. */
@@ -341,6 +402,17 @@ class AttachmentReservation {
       // People free space by deleting attachments outside the app, which the cache never sees.
       invalidateAttachmentAccounting();
       available = ATTACHMENTS_MAX_BYTES - committedBytes() - reservedAttachmentBytes;
+    }
+    if (available < required && rollingEvictionEnabled && rollingKeptProvider) {
+      const kept = rollingKeptProvider();
+      if (kept !== null) {
+        const needed = Math.max(required, preferred) - available;
+        const evicted = evictOldestAttachments(needed, kept);
+        if (evicted.removed > 0) {
+          console.log(`attachments: rolling eviction removed ${evicted.removed} oldest file(s), freed ${Math.round(evicted.freedBytes / (1024 * 1024))} MB`);
+          available = ATTACHMENTS_MAX_BYTES - committedBytes() - reservedAttachmentBytes;
+        }
+      }
     }
     if (available < required) {
       throw Object.assign(
